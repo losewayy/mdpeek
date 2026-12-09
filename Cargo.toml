@@ -9,5 +9,13 @@ notify = "8.2.0"
 tao = "0.37.1"
 wry = "0.57.0"
 
+url = "2.5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Controls_Dialogs"] }
+
 [build-dependencies]
 winres = "0.1.12"

@@ -6,22 +6,26 @@
 <!-- 页面只跟自己说话：connect-src 关掉，堵住「渲染出的脚本把本地内容外发」这条路。
      Markdown 里的原始 HTML 由 sanitize() 去掉事件属性，见正文说明。 -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
-<script src="http://mdpeek.localhost/assets/marked.min.js"></script>
-<script src="http://mdpeek.localhost/assets/highlight.min.js"></script>
-<script src="http://mdpeek.localhost/assets/mermaid.min.js"></script>
+<script src="/assets/marked.min.js"></script>
 <style>
 :root {
-  --paper: #FAFAF8;
+  color-scheme: light;
+  --bar-height: 44px;
+  --outline-width: clamp(192px, 21vw, 248px);
+  --workspace: #f1f3f1;
+  --paper: #fffefa;
   --ink: #1C2024;
   --ink-2: #5A6270;
   --hairline: #E4E2DC;
   --accent: #0F766E;
   --accent-soft: rgba(15,118,110,.14);
   --code-bg: #F2F1EB;
-  --chrome-bg: #F4F3EF;
+  --chrome-bg: #f7f8f5;
 }
 body.dark {
-  --paper: #1A1C20;
+  color-scheme: dark;
+  --workspace: #171b1d;
+  --paper: #202527;
   --ink: #DDD9D2;
   --ink-2: #8A8F98;
   --hairline: #2E3138;
@@ -35,9 +39,13 @@ body.dark {
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
-  background: var(--paper);
+  background: var(--workspace);
   color: var(--ink);
-  font: 16px/1.75 "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  /* Keep the native Windows/macOS families; use an explicit Simplified
+     Chinese family on Linux before falling back to the host default. */
+  font: 16px/1.75 "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI",
+    "PingFang SC", "Noto Sans", "Noto Sans CJK SC", "Source Han Sans SC",
+    "WenQuanYi Micro Hei", sans-serif;
 }
 
 ::selection { background: var(--accent-soft); }
@@ -46,20 +54,28 @@ body {
 ::-webkit-scrollbar-thumb:hover { background: var(--ink-2); }
 
 /* ============ article ============ */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#content :is(h1,h2,h3,h4,h5,h6) { scroll-margin-top: calc(var(--bar-height) + 16px); }
 #content {
-  max-width: 46em;
+  /* Keep the measure steady when the window grows; spend extra space in the gutter. */
+  width: min(100%, 54rem);
   margin: 0 auto;
-  padding: 48px 40px 96px;
-  min-width: 200px;
+  padding: clamp(32px, 5vw, 68px) clamp(20px, 5.6vw, 80px) 96px;
+  background: var(--paper);
+  overflow-wrap: anywhere;
+  min-height: calc(100vh - var(--bar-height));
 }
 h1, h2, h3, h4, h5, h6 {
   font-weight: 650;
-  letter-spacing: -0.01em;
+  letter-spacing: normal;
   line-height: 1.35;
   margin: 1.9em 0 .7em;
 }
-h1 { font-size: 1.85em; margin-top: 0; padding-bottom: .35em; border-bottom: 1px solid var(--hairline); }
-h2 { font-size: 1.45em; padding-bottom: .3em; border-bottom: 1px solid var(--hairline); }
+h1 { font-size: clamp(1.95rem, 3.8vw, 2.8rem); margin-top: 1.5em; line-height: 1.26; }
+#content > h1:first-child { margin-top: 0; }
+#content > h1:first-child::after { content: ""; display: block; width: 2.6rem; height: 3px; margin-top: .48em; background: var(--accent); }
+#content > :first-child { margin-top: 0; }
+h2 { font-size: 1.48em; margin-top: 1.65em; }
 h3 { font-size: 1.18em; }
 h4 { font-size: 1.05em; }
 p { margin: .9em 0; }
@@ -76,17 +92,21 @@ input[type="checkbox"]:checked::after { content: ''; display: block; margin: 2.5
 
 blockquote {
   margin: 1.2em 0;
-  padding: .1em 0 .1em 1.1em;
-  border-left: 3px solid var(--accent-soft);
+  padding: .55em 1.05em;
+  border-left: 3px solid var(--accent);
+  background: var(--chrome-bg);
+  border-radius: 0 5px 5px 0;
   color: var(--ink-2);
 }
+blockquote > :first-child { margin-top: 0; }
+blockquote > :last-child { margin-bottom: 0; }
 blockquote blockquote { padding-left: 1em; }
 
 /* booktabs-style tables */
 table { border-collapse: collapse; margin: 1.4em 0; width: 100%; font-size: .94em; }
-thead { border-top: 2px solid var(--ink); }
-thead tr { border-bottom: 1px solid var(--ink-2); }
-tbody { border-bottom: 2px solid var(--ink); }
+thead { background: var(--chrome-bg); border-top: 1px solid var(--hairline); }
+thead tr { border-bottom: 1px solid var(--hairline); }
+tbody { border-bottom: 1px solid var(--hairline); }
 th, td { padding: .5em .9em; text-align: left; border: none; }
 th { font-weight: 650; }
 tbody tr + tr { border-top: 1px solid var(--hairline); }
@@ -148,20 +168,26 @@ sup { line-height: 0; }
 #toolbar {
   position: sticky; top: 0; z-index: 500;
   display: flex; align-items: center; gap: 2px;
-  height: 38px; padding: 0 9px;
+  height: var(--bar-height); padding: 0 12px;
+  overflow-x: auto; scrollbar-width: thin;
   background: var(--chrome-bg);
   border-bottom: 1px solid var(--hairline);
   user-select: none;
 }
 #toolbar button {
   display: inline-flex; align-items: center; gap: 5px;
-  height: 26px; padding: 0 9px;
+  flex: none; height: 30px; padding: 0 9px;
   border: none; border-radius: 6px; background: none; color: var(--ink-2);
   font: 12.5px/1 "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
   cursor: default; white-space: nowrap;
 }
 #toolbar button:hover { background: var(--accent-soft); color: var(--accent); }
-#toolbar button.on { background: var(--accent); color: #fff; }
+#toolbar button.on { background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
+#toolbar button:focus-visible { outline-offset: -2px; }
+#toolbar .wordmark { flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-size: 13px; font-weight: 650; letter-spacing: -.02em; margin-right: 10px; }
+#toolbar .wordmark b { color: var(--accent); font: bold 19px/1 Georgia, serif; }
+#toolbar .zoom { flex: none; display: inline-flex; align-items: center; border: 1px solid var(--hairline); border-radius: 6px; }
+#toolbar .zoom button { height: 26px; padding: 0 7px; font-variant-numeric: tabular-nums; }
 #toolbar .ico { font-size: 13px; line-height: 1; }
 #toolbar .sep { width: 1px; height: 16px; background: var(--hairline); margin: 0 6px; flex: none; }
 #toolbar .spacer { flex: 1; }
@@ -187,7 +213,7 @@ body.edit-mode #content { display: none; }
 #empty .hint { font-size: 13px; }
 
 /* ============ source view ============ */
-#content.source-view { max-width: none; }
+#content.source-view { width: 100%; max-width: none; margin: 0; }
 #content.source-view pre.src {
   font-size: 13px; line-height: 1.7; white-space: pre-wrap;
   word-break: break-word; border: none; background: none; padding: 0;
@@ -198,18 +224,19 @@ body.edit-mode #content { display: none; }
 /* ============ TOC sidebar (push layout, not overlay) ============ */
 #app { display: flex; }
 #main { flex: 1; min-width: 0; }
+#toc:not(.open) { visibility: hidden; }
 #toc {
-  position: sticky; top: 38px; height: calc(100vh - 38px);
+  position: sticky; top: var(--bar-height); height: calc(100vh - var(--bar-height));
   width: 0; overflow: hidden; flex: none;
   background: var(--chrome-bg);
   transition: width .22s ease;
   overflow-y: auto;
 }
-#toc.open { width: 264px; border-right: 1px solid var(--hairline); }
-body.toc-open #status { left: 264px; }
+#toc.open { width: var(--outline-width); border-right: 1px solid var(--hairline); }
+body.toc-open #status { left: var(--outline-width); }
 #status { transition: left .22s ease; }
-#toc .toc-inner { width: 264px; padding: 16px 0 40px; }
-#toc .toc-head { display: flex; align-items: center; justify-content: space-between; padding: 0 12px 10px 20px; }
+#toc .toc-inner { width: var(--outline-width); padding: 20px 10px 40px; }
+#toc .toc-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 12px 10px; }
 #toc .toc-title { font-size: 11px; font-weight: 650; letter-spacing: .12em; color: var(--ink-2); }
 #toc .toc-close {
   border: none; background: none; color: var(--ink-2); cursor: pointer;
@@ -218,14 +245,14 @@ body.toc-open #status { left: 264px; }
 #toc .toc-close:hover { background: var(--accent-soft); color: var(--accent); }
 #toc a {
   display: block; color: var(--ink-2); text-decoration: none;
-  font-size: 13px; line-height: 1.5; padding: 4px 20px;
+  font-size: 13px; line-height: 1.5; padding: 6px 10px; border-radius: 0 5px 5px 0;
   border-left: 2px solid transparent;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-#toc a:hover { color: var(--ink); }
+#toc a:hover { color: var(--ink); background: var(--code-bg); }
 #toc a.active { color: var(--accent); border-left-color: var(--accent); background: var(--accent-soft); }
-#toc a.l2 { padding-left: 34px; }
-#toc a.l3 { padding-left: 48px; font-size: 12.5px; }
+#toc a.l2 { padding-left: 22px; }
+#toc a.l3 { padding-left: 34px; font-size: 12.5px; }
 
 /* ============ status bar ============ */
 #status {
@@ -283,41 +310,71 @@ dialog#about .close {
 }
 dialog#about .close:hover { background: var(--accent); color: #fff; border-color: var(--accent); }
 
+/* On small windows an outline above the document preserves the entire reading width. */
+@media screen and (max-width: 720px) {
+  #toolbar { padding: 0 6px; }
+  #toolbar .wordmark { display: none; }
+  #toolbar button { padding: 0 7px; }
+  #toolbar .sep { margin: 0 3px; }
+  #app { display: block; }
+  #toc { display: none; }
+  #toc.open { display: block; position: static; width: 100%; height: auto; max-height: 32vh; border: none; border-bottom: 1px solid var(--hairline); }
+  #toc .toc-inner { width: 100%; padding: 8px 12px; }
+  #toc .toc-head { padding-bottom: 2px; }
+  body.toc-open #status { left: 0; }
+}
+@media screen and (max-width: 520px) {
+  #toolbar .tool-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #toolbar button { min-width: 28px; justify-content: center; }
+}
+@media screen and (min-width: 721px) {
+  #main { padding: 20px clamp(12px, 2vw, 32px) 32px; }
+  #content:not(.source-view) { border: 1px solid var(--hairline); border-radius: 9px; }
+  #main:has(.source-view), body.edit-mode #main { padding: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #toc, #status { transition: none; }
+}
 @media print {
   #ctxmenu, #status, #toc, #toolbar, #editor, dialog { display: none !important; }
   body { background: #fff; color: #000; }
-  #content { max-width: none; padding: 0; }
+  #app { display: block; }
+  #content { width: 100%; max-width: none; min-height: auto; padding: 0; background: #fff; color: #000; }
   a { color: #000; }
 }
 </style>
 </head>
 <body>
-<div id="toolbar">
-  <button id="tb-edit" onclick="toggleEdit()" title="编辑 / 完成 (Ctrl+E)"><span class="ico">✎</span><span id="tb-edit-lbl">编辑</span></button>
-  <button id="tb-source" onclick="toggleSource()" title="Markdown 源码视图 (Ctrl+M)"><span class="ico">&lt;/&gt;</span>源码</button>
-  <button id="tb-toc" onclick="toggleToc()" title="大纲 (Ctrl+O)"><span class="ico">☰</span>大纲</button>
+<div id="toolbar" role="group" aria-label="文档工具">
+  <span class="wordmark" aria-hidden="true"><b>¶</b>mdpeek</span>
+  <button id="tb-open" onclick="window.ipc?.postMessage('open-file')" title="打开文档 (Ctrl+Shift+O)"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 18V6a1 1 0 0 1 1-1h6l2 3h8v3M3 19l3-8h16l-3 8z"/></svg><span class="tool-label">打开</span></button>
+  <button id="tb-edit" onclick="toggleEdit()" title="编辑 / 完成 (Ctrl+E)"><span class="ico" aria-hidden="true">✎</span><span id="tb-edit-lbl" class="tool-label">编辑</span></button>
+  <button id="tb-source" onclick="toggleSource()" title="Markdown 源码视图 (Ctrl+M)"><span class="ico" aria-hidden="true">&lt;/&gt;</span><span class="tool-label">源码</span></button>
+  <button id="tb-toc" onclick="toggleToc()" title="大纲 (Ctrl+O)"><span class="ico" aria-hidden="true">☰</span><span class="tool-label">大纲</span></button>
   <span class="sep"></span>
-  <button id="tb-ontop" onclick="toggleOnTop()" title="窗口置顶"><span class="ico">⇪</span>置顶</button>
-  <button id="tb-theme" onclick="toggleTheme()" title="明 / 暗主题 (Ctrl+T)"><span class="ico">◐</span>主题</button>
+  <button id="tb-ontop" onclick="toggleOnTop()" title="窗口置顶"><span class="ico" aria-hidden="true">⇪</span><span class="tool-label">置顶</span></button>
+  <button id="tb-theme" onclick="toggleTheme()" title="明 / 暗主题 (Ctrl+T)"><span class="ico" aria-hidden="true">◐</span><span class="tool-label">主题</span></button>
   <span class="sep"></span>
-  <button onclick="setZoom(Math.max(0.3, zoom / 1.1))" title="缩小 (Ctrl+-)">−</button>
-  <button onclick="setZoom(1)" title="重置缩放 (Ctrl+0)">100%</button>
-  <button onclick="setZoom(Math.min(3, zoom * 1.1))" title="放大 (Ctrl+=)">＋</button>
+  <span class="zoom" role="group" aria-label="缩放">
+  <button aria-label="缩小" onclick="setZoom(Math.max(0.3, zoom / 1.1))" title="缩小 (Ctrl+-)">−</button>
+  <button aria-label="重置缩放至 100%" onclick="setZoom(1)" title="重置缩放 (Ctrl+0)">100%</button>
+  <button aria-label="放大" onclick="setZoom(Math.min(3, zoom * 1.1))" title="放大 (Ctrl+=)">＋</button>
+  </span>
   <span class="sep"></span>
-  <button onclick="window.print()" title="打印 / 导出 PDF (Ctrl+P)"><span class="ico">⎙</span>打印</button>
+  <button onclick="window.print()" title="打印 / 导出 PDF (Ctrl+P)"><span class="ico" aria-hidden="true">⎙</span><span class="tool-label">打印</span></button>
   <span class="spacer"></span>
   <span id="dirty"></span>
 </div>
 <div id="app">
-<nav id="toc"><div class="toc-inner">
-  <div class="toc-head"><span class="toc-title">大 纲</span><button class="toc-close" title="收起大纲" onclick="toggleToc()">‹</button></div>
+<nav id="toc" aria-label="文档大纲"><div class="toc-inner">
+  <div class="toc-head"><span class="toc-title">文档大纲</span><button class="toc-close" aria-label="收起大纲" title="收起大纲" onclick="toggleToc()">‹</button></div>
   <div id="toc-items"></div>
 </div></nav>
-<div id="main"><article id="content"><div id="empty">
+<main id="main"><article id="content"><div id="empty">
   <div class="mark">¶</div>
   <div class="name">mdpeek</div>
-  <div class="hint">拖入 .md 文件 &nbsp;·&nbsp; 用上方工具栏或右键菜单操作</div>
-</div></article><textarea id="editor" spellcheck="false"></textarea></div>
+  <div class="hint">打开或拖入 Markdown 文件</div>
+</div></article><textarea id="editor" aria-label="Markdown 编辑器" spellcheck="false"></textarea></main>
 </div>
 
 <div id="status">
@@ -330,13 +387,14 @@ dialog#about .close:hover { background: var(--accent); color: #fff; border-color
 <dialog id="about">
   <div class="mark">¶</div>
   <h2>mdpeek</h2>
-  <div class="ver">0.1.0 · Rust + WebView2 · marked / mermaid / highlight.js</div>
+  <div class="ver">0.1.0 · Rust + 系统 WebView · marked / mermaid / highlight.js</div>
   <table><tbody>
+    <tr><td>Ctrl+Shift+O</td><td>打开文档</td></tr>
     <tr><td>Ctrl+E</td><td>编辑 / 完成</td></tr>
     <tr><td>Ctrl+S</td><td>保存（编辑中）</td></tr>
     <tr><td>Ctrl+O</td><td>大纲</td></tr>
     <tr><td>Ctrl+M</td><td>Markdown 源码视图</td></tr>
-    <tr><td>Ctrl+B</td><td>在资源管理器中显示</td></tr>
+    <tr><td>Ctrl+B</td><td>在文件夹中显示</td></tr>
     <tr><td>Ctrl+R</td><td>刷新</td></tr>
     <tr><td>Ctrl+T</td><td>明 / 暗主题</td></tr>
     <tr><td>Ctrl+P</td><td>打印 / 导出 PDF</td></tr>
@@ -347,7 +405,31 @@ dialog#about .close:hover { background: var(--accent); color: #fff; border-color
 </dialog>
 
 <script>
-const ORIGIN = 'http://mdpeek.localhost';
+// Load optional bundled renderers only when the current document uses them.
+const optionalScripts = new Map();
+function loadOptional(name) {
+  if (!optionalScripts.has(name)) {
+    const script = document.createElement('script');
+    script.src = '/assets/' + name + '.min.js';
+    const ready = new Promise((resolve, reject) => {
+      script.onload = resolve;
+      script.onerror = () => {
+        optionalScripts.delete(name);
+        script.remove();
+        reject(new Error('Could not load bundled ' + name));
+      };
+    });
+    optionalScripts.set(name, ready);
+    document.head.appendChild(script);
+  }
+  return optionalScripts.get(name);
+}
+let renderId = 0;
+let charLabel = '';
+function setSource(text) {
+  source = text;
+  charLabel = text.replace(/\s/g, '').length.toLocaleString();
+}
 let dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
 let source = null;
 let fileName = '';
@@ -361,8 +443,11 @@ let dirty = false;
 
 function applyTheme() {
   document.body.classList.toggle('dark', dark);
+}
+
+function configureMermaid() {
   mermaid.initialize({
-    startOnLoad: false, securityLevel: 'loose',
+    startOnLoad: false, securityLevel: 'strict',
     theme: 'base',
     themeVariables: dark ? {
       background: '#1A1C20', primaryColor: '#22252B', primaryTextColor: '#DDD9D2',
@@ -382,10 +467,9 @@ function b64decode(b64) {
 
 // called from rust: render('<base64 markdown>', 'file.md', 'C:\\dir')
 function render(b64, name, dir) {
-  const incoming = b64decode(b64);
   // 编辑中且有未保存改动时，不拿磁盘内容覆盖用户手上的缓冲区
   if (editMode && dirty) return;
-  source = incoming;
+  setSource(b64decode(b64));
   fileName = name || fileName;
   if (dir !== undefined) docDir = dir;
   if (editMode) { editMode = false; document.body.classList.remove('edit-mode'); }
@@ -394,29 +478,37 @@ function render(b64, name, dir) {
 }
 
 /* ---------- 图片 ---------- */
-// 页面跑在 http://mdpeek.localhost/ 这个假 origin 上，相对图片会被浏览器按
-// 这个根去解析：`../pic.png` 里的 `..` 在请求发出前就被规范化掉，`C:\a.png`
-// 还会被当成 c: 协议。所以这里用文档真实目录先算成绝对路径，再交给协议读盘。
+// Resolve against the document directory, not the app's custom protocol origin.
 function fixImages(root) {
   if (!docDir) return;
-  const base = 'file:///' + docDir.replace(/\\/g, '/').replace(/\/?$/, '/');
+  const windows = /^[a-zA-Z]:[\\/]/.test(docDir);
+  const unc = /^\\\\([^\\/]+)([\\/][^\\/]+.*)$/.exec(docDir);
+  const path = unc ? unc[2].replace(/\\/g, '/') : windows ? docDir.replace(/\\/g, '/') : docDir;
+  const base = new URL('file:///');
+  const directory = path.replace(/\/?$/, '/');
+  base.pathname = (windows ? '/' + directory.slice(0, 2) : '') +
+    (windows ? directory.slice(2) : directory).split('/').map(encodeURIComponent).join('/');
   root.querySelectorAll('img[src]').forEach(img => {
     const src = img.getAttribute('src');
-    if (!src) return;
+    if (!src || src.startsWith('//') || (unc && /^[\\/]{2}/.test(src))) return;
     let abs;
-    if (/^[a-zA-Z]:[\\/]/.test(src)) {
-      abs = src;                                   // 已经是 Windows 绝对路径
+    if (windows && /^[a-zA-Z]:[\\/]/.test(src)) {
+      abs = src;
     } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(src)) {
-      return;                                      // http(s) / data: / 已重写过的，交给浏览器
+      return;
     } else {
       try {
-        // new URL 会把 `..`、中文、空格一并规范化，pathname 再解出绝对路径
-        abs = decodeURIComponent(new URL(src, base).pathname.replace(/^\//, ''));
-      } catch (e) { return; }
-      // 没算成绝对路径就别动它，让 Rust 侧的兜底去解析——宁可退化，也不能指错文件
-      if (!/^[a-zA-Z]:[\\/]/.test(abs)) return;
+        const resolved = new URL(src, base);
+        if (unc && resolved.host !== base.host) return;
+        abs = decodeURIComponent(resolved.pathname);
+        if (unc) {
+          // Resolve only the share-relative pathname, then restore the exact server
+          // name (file: URLs would otherwise strip a host named "localhost").
+          abs = '\\\\' + unc[1] + abs.replace(/\//g, '\\');
+        } else if (windows) abs = abs.replace(/^\/([a-zA-Z]:\/)/, '$1');
+      } catch (_) { return; }
     }
-    img.src = 'http://mdpeek.localhost/__file?p=' + encodeURIComponent(abs);
+    img.src = '/__file?p=' + encodeURIComponent(abs);
   });
 }
 
@@ -447,6 +539,7 @@ function sanitize(html) {
 
 async function rerender() {
   if (source === null) return;
+  const id = ++renderId;
   const art = document.getElementById('content');
   if (showSource) {
     art.classList.add('source-view');
@@ -461,20 +554,33 @@ async function rerender() {
       d.textContent = c.textContent;
       c.parentElement.replaceWith(d);
     });
-    art.querySelectorAll('pre code:not(.language-mermaid)').forEach(c => hljs.highlightElement(c));
-    try { await mermaid.run({ querySelector: '#content .mermaid' }); } catch (e) { console.error(e); }
   }
   buildToc();
   updateStatus();
+  if (showSource) return;
+  const code = art.querySelectorAll('pre code');
+  const diagrams = art.querySelectorAll('.mermaid');
+  const jobs = [];
+  if (code.length) jobs.push(loadOptional('highlight').then(() => {
+    if (id === renderId) code.forEach(c => hljs.highlightElement(c));
+  }));
+  if (diagrams.length) jobs.push(loadOptional('mermaid').then(async () => {
+    if (id !== renderId) return;
+    configureMermaid();
+    await mermaid.run({ nodes: Array.from(diagrams) });
+  }));
+  await Promise.all(jobs.map(job => job.catch(console.error)));
+  if (id === renderId && jobs.length) updateStatus();
 }
 
 /* ---------- status bar ---------- */
 function updateStatus() {
-  document.getElementById('st-file').textContent = fileName;
+  const file = document.getElementById('st-file');
+  if (file.textContent !== fileName) file.textContent = fileName;
   const meta = document.getElementById('st-meta');
   if (source === null) { meta.textContent = ''; return; }
-  const chars = source.replace(/\s/g, '').length;
-  meta.innerHTML = `${chars.toLocaleString()} 字<span class="dot">·</span>${scrollPct()}%`;
+  const label = `${charLabel} 字 · ${scrollPct()}%`;
+  if (meta.textContent !== label) meta.textContent = label;
 }
 function scrollPct() {
   const h = document.documentElement;
@@ -489,33 +595,47 @@ document.addEventListener('scroll', () => {
 }, { passive: true });
 
 /* ---------- TOC ---------- */
+let tocHeads = [], tocLinks = [], activeHeading = -1;
 function buildToc() {
   const box = document.getElementById('toc-items');
   box.innerHTML = '';
-  const heads = document.querySelectorAll('#content h1, #content h2, #content h3');
-  heads.forEach((h, i) => {
+  tocHeads = document.querySelectorAll('#content h1, #content h2, #content h3');
+  tocLinks = [];
+  activeHeading = -1;
+  const fragment = document.createDocumentFragment();
+  tocHeads.forEach((h, i) => {
     if (!h.id) h.id = 'h-' + i;
     const a = document.createElement('a');
     a.href = '#' + h.id;
     a.textContent = h.textContent;
     a.className = 'l' + h.tagName[1];
-    a.onclick = e => { e.preventDefault(); h.scrollIntoView({ behavior: 'smooth' }); };
-    box.appendChild(a);
+    a.onclick = e => { e.preventDefault(); h.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); };
+    tocLinks.push(a);
+    fragment.appendChild(a);
   });
+  box.appendChild(fragment);
   updateTocActive();
 }
 function updateTocActive() {
-  const links = document.querySelectorAll('#toc-items a');
-  if (!links.length) return;
-  const heads = document.querySelectorAll('#content h1, #content h2, #content h3');
-  let cur = -1;
-  heads.forEach((h, i) => { if (h.getBoundingClientRect().top < 90) cur = i; });
-  links.forEach((a, i) => a.classList.toggle('active', i === (cur < 0 ? 0 : cur)));
+  if (!tocOpen || !tocHeads.length) return;
+  // The reading column is in document order; only inspect log2(n) headings.
+  let lo = 0, hi = tocHeads.length;
+  while (lo < hi) {
+    const mid = lo + ((hi - lo) >> 1);
+    if (tocHeads[mid].getBoundingClientRect().top < 90) lo = mid + 1;
+    else hi = mid;
+  }
+  const next = Math.max(0, lo - 1);
+  if (next === activeHeading) return;
+  if (activeHeading >= 0) tocLinks[activeHeading].classList.remove('active');
+  tocLinks[next].classList.add('active');
+  activeHeading = next;
 }
 function toggleToc() {
   tocOpen = !tocOpen;
   document.getElementById('toc').classList.toggle('open', tocOpen);
   document.body.classList.toggle('toc-open', tocOpen);
+  updateTocActive();
   updateToolbar();
 }
 function toggleSource() {
@@ -527,7 +647,7 @@ function toggleSource() {
 function toggleTheme() {
   dark = !dark;
   applyTheme();
-  rerender();
+  if (document.querySelector('#content .mermaid')) rerender();
 }
 function toggleOnTop() {
   onTop = !onTop;
@@ -537,7 +657,11 @@ function toggleOnTop() {
 
 /* ---------- 工具栏 / 编辑模式 ---------- */
 function updateToolbar() {
-  const on = (id, v) => document.getElementById(id).classList.toggle('on', v);
+  const on = (id, v) => {
+    const button = document.getElementById(id);
+    button.classList.toggle('on', v);
+    button.setAttribute(id === 'tb-toc' ? 'aria-expanded' : 'aria-pressed', String(v));
+  };
   on('tb-toc', tocOpen);
   on('tb-source', showSource && !editMode);
   on('tb-edit', editMode);
@@ -599,7 +723,7 @@ function saveFile() {
 // 由 rust 在写盘后回调
 function mdpeekSaved(ok, err) {
   if (!ok) { alert('保存失败：' + err); return; }
-  source = document.getElementById('editor').value;
+  setSource(document.getElementById('editor').value);
   editMode = false;
   dirty = false;
   document.body.classList.remove('edit-mode');
@@ -632,6 +756,11 @@ document.addEventListener('keydown', e => {
   if (!e.ctrlKey || e.altKey || e.metaKey) return;
   // e.key 在部分输入法状态下会变成 'Process'，退回用物理键位代码
   const k = ((e.key && e.key.length === 1) ? e.key : (e.code || '').replace(/^Key/, '')).toLowerCase();
+  if (e.shiftKey && k === 'o') {
+    e.preventDefault();
+    if (window.ipc) window.ipc.postMessage('open-file');
+    return;
+  }
   const cmd = {
     o: 'toc', e: 'edit', s: 'save', m: 'source', b: 'explorer',
     r: 'reload', t: 'theme', p: 'print',
@@ -668,8 +797,8 @@ const items = [
   { label: '大纲', key: 'Ctrl+O', checked: () => tocOpen, act: toggleToc, cond: hasFile },
   { label: '查看 Markdown 源码', key: 'Ctrl+M', checked: () => showSource, act: toggleSource, cond: hasFile },
   'sep',
-  { label: '用记事本打开', act: () => window.ipc.postMessage('edit-notepad'), cond: hasFile },
-  { label: '在资源管理器中显示', key: 'Ctrl+B', act: () => window.ipc.postMessage('open-explorer'), cond: hasFile },
+  { label: '用文本编辑器打开', act: () => window.ipc.postMessage('edit-notepad'), cond: hasFile },
+  { label: '打开所在文件夹', key: 'Ctrl+B', act: () => window.ipc.postMessage('open-explorer'), cond: hasFile },
   { label: '复制文件路径', act: () => window.ipc.postMessage('copy-path'), cond: hasFile },
   { label: '复制 Markdown 源码', act: () => window.ipc.postMessage('copy-source'), cond: hasFile },
   'sep',
@@ -717,7 +846,8 @@ document.addEventListener('blur', hideMenu);
 document.addEventListener('wheel', hideMenu);
 
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => {
-  dark = e.matches; applyTheme(); rerender();
+  dark = e.matches; applyTheme();
+  if (document.querySelector('#content .mermaid')) rerender();
 });
 
 applyTheme();

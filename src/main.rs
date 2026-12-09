@@ -1,11 +1,11 @@
 // release 构建使用 GUI 子系统，否则双击时会弹出一个控制台黑框；
 // debug 构建保留控制台，方便看 println! / panic 输出
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::{
     borrow::Cow,
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
 };
 
@@ -14,12 +14,20 @@ use notify::{RecursiveMode, Watcher};
 use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    window::{Icon, Window, WindowBuilder},
+    window::{Window, WindowBuilder},
 };
 use wry::{
     http::Request, http::Response, NewWindowResponse, WebContext, WebView, WebViewBuilder,
-    WebViewBuilderExtWindows,
+
 };
+
+mod platform;
+use platform::{choose_file, copy_to_clipboard, open_in_explorer, open_in_notepad, shell_open};
+
+#[cfg(windows)]
+use wry::WebViewBuilderExtWindows;
+#[cfg(target_os = "linux")]
+use {tao::platform::unix::WindowExtUnix, wry::WebViewBuilderExtUnix};
 
 const INDEX: &[u8] = include_bytes!("../assets/index.html");
 const MARKED: &[u8] = include_bytes!("../assets/marked.min.js");
@@ -41,6 +49,8 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
 #[derive(Debug)]
 enum UserEvent {
     PageReady,
+    OpenDialog,
+    OpenPath(PathBuf),
     Reload,
     OpenExplorer,
     CopyPath,
@@ -60,26 +70,48 @@ enum UserEvent {
 }
 
 /// 页面用假的 origin 承载（见 `with_url`），页面自身和页内锚点都落在这个 origin 下。
+#[cfg(windows)]
 const APP_ORIGIN: &str = "http://mdpeek.localhost";
+#[cfg(target_os = "linux")]
+const APP_ORIGIN: &str = "mdpeek://localhost";
 
-/// 只有指向页面本身的 URL 才留在预览器里滚动（含 `#锚点`、`/?query`）；
-/// 其余一律外抛，mdpeek 只当浏览器，不自己承载网页。
-fn is_self_navigation(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix(APP_ORIGIN) else {
-        return false;
-    };
-    matches!(
-        rest.split(['?', '#']).next().unwrap_or(""),
-        "" | "/" | "/index.html"
-    )
+fn app_url(raw: &str) -> Option<url::Url> {
+    let url = url::Url::parse(raw).ok()?;
+    let (scheme, host) = APP_ORIGIN.split_once("://")?;
+    (url.scheme() == scheme && url.host_str() == Some(host) && url.port().is_none()
+        && url.username().is_empty() && url.password().is_none()).then_some(url)
 }
 
-/// 相对链接在页面里会被解析成 `http://mdpeek.localhost/xxx`，
-/// 这里按文档所在目录把它还原成磁盘路径（`dir` 就是那个目录，不是文件）。
-fn resolve_local(url: &str, dir: Option<&Path>) -> Option<PathBuf> {
-    let path = url.strip_prefix(APP_ORIGIN)?;
-    let path = path.split(['?', '#']).next().unwrap_or("");
-    Some(dir?.join(percent_decode(path.trim_start_matches('/'))))
+fn valid_asset_request(uri: &wry::http::Uri) -> bool {
+    // WebView2 can deliver the mapped HTTP origin to the protocol handler; WebKit uses the scheme URL.
+    (uri.scheme_str() == Some("mdpeek") && uri.authority().map(|a| a.as_str()) == Some("localhost"))
+        || app_url(&uri.to_string()).is_some()
+}
+
+fn is_self_navigation(raw: &str) -> bool {
+    app_url(raw).is_some_and(|u| matches!(u.path(), "" | "/" | "/index.html"))
+}
+
+// Resolve after canonicalization: absolute paths, ../ and symlinks cannot expose
+// arbitrary files outside the active document's directory.
+fn within_dir(path: &Path, dir: &Path) -> Option<PathBuf> {
+    let root = dir.canonicalize().ok()?;
+    let path = root.join(path).canonicalize().ok()?;
+    (path.starts_with(&root) && path.is_file()).then_some(path)
+}
+
+fn resolve_local(raw: &str, dir: Option<&Path>) -> Option<PathBuf> {
+    let url = app_url(raw)?;
+    within_dir(Path::new(&percent_decode(url.path().trim_start_matches('/'))), dir?)
+}
+
+fn is_document(path: &Path) -> bool {
+    path.extension().and_then(|x| x.to_str()).is_some_and(|x|
+        ["md", "markdown", "mdown", "mkd", "txt"].iter().any(|e| x.eq_ignore_ascii_case(e)))
+}
+
+fn external_web(raw: &str) -> bool {
+    app_url(raw).is_none() && url::Url::parse(raw).is_ok_and(|u| matches!(u.scheme(), "http" | "https" | "mailto"))
 }
 
 /// 当前文档所在目录（绝对路径），相对图片按它解析；拖拽换文件时更新。
@@ -136,33 +168,17 @@ fn image_mime(path: &str) -> Option<&'static str> {
     }
 }
 
-/// 页面里的 `![](pic.png)` 会被解析成 `http://mdpeek.localhost/pic.png`，
-/// 而这个协议原本只服务内嵌的 4 个资源，所以图片一律 404；这里补上读盘。
-///
-/// 两条来源：
-/// - `?p=<绝对路径>`：页面用文档真实目录解析好之后回传的。`../pic.png`、
-///   `C:\a\b.png`、`file:///C:/a/b.png` 都只能走这条——页面 origin 是假的根，
-///   浏览器在发出请求前就把 `..` 规范化掉了，协议这边根本看不到原始写法。
-/// - 路径本身：没被页面重写的相对路径，按当前文档目录兜底。
 fn doc_asset(url_path: &str, query: Option<&str>) -> Option<(Vec<u8>, &'static str)> {
-    let target = match query.and_then(|q| q.strip_prefix("p=")) {
-        Some(abs) => percent_decode(abs),
-        None => {
-            let rel = percent_decode(url_path.trim_start_matches('/'));
-            let rel = Path::new(&rel);
-            // `../pic.png` 要放行（往上找图是常见写法），但带盘符或根目录的路径不收——
-            // 那样 Path::join 会把文档目录整个丢掉
-            if rel
-                .components()
-                .any(|c| matches!(c, Component::Prefix(_) | Component::RootDir))
-            {
-                return None;
-            }
-            doc_dir()?.join(rel).to_string_lossy().into_owned()
-        }
+    let dir = doc_dir()?;
+    let target = if url_path == "/__file" {
+        PathBuf::from(percent_decode(query?.strip_prefix("p=")?))
+    } else {
+        PathBuf::from(percent_decode(url_path.strip_prefix('/')?))
     };
-    let mime = image_mime(&target)?;
-    fs::read(&target).ok().map(|b| (b, mime))
+    image_mime(target.to_str()?)?;
+    let file = within_dir(&target, &dir)?;
+    let mime = image_mime(file.to_str()?)?;
+    fs::read(file).ok().map(|bytes| (bytes, mime))
 }
 
 fn hex_val(c: u8) -> Option<u8> {
@@ -195,146 +211,43 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-// 交给系统 shell 打开：http/https 走默认浏览器，磁盘路径走文件关联。
-// 有意不用 `cmd /c start`——URL 里的 `&` `%` `^` 会被 cmd.exe 二次解析；
-// 也不用 `explorer.exe`——它会把 `/xxx` 形状的参数当自己的开关。
-#[link(name = "shell32")]
-unsafe extern "system" {
-    fn ShellExecuteW(
-        hwnd: *mut std::ffi::c_void,
-        operation: *const u16,
-        file: *const u16,
-        parameters: *const u16,
-        directory: *const u16,
-        show_cmd: i32,
-    ) -> *mut std::ffi::c_void;
-}
-
-fn shell_open(target: &str) {
-    use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
-    let wide: Vec<u16> = OsStr::new(target)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    // 返回码 <= 32 表示失败，这里没什么可做的：链接打不开不该拖累预览器
-    unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            wide.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            1, // SW_SHOWNORMAL
-        );
-    }
-}
-
-fn open_in_explorer(path: &Path) {
-    let _ = std::process::Command::new("explorer.exe")
-        .arg(format!("/select,{}", path.display()))
-        .spawn();
-}
-
-fn copy_to_clipboard(text: &str) {
-    if let Ok(mut c) = std::process::Command::new("clip.exe")
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-    {
-        use std::io::Write;
-        let _ = c.stdin.as_mut().map(|s| s.write_all(text.as_bytes()));
-        let _ = c.wait();
-    }
-}
-
-fn open_in_notepad(path: &Path) {
-    let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
-}
-
 /// 先写同目录的临时文件，再整体替换目标。
 /// 直接 `fs::write` 是先截断再写，写到一半失败（磁盘满、进程被杀）原文件就废了。
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let tmp = dir.join(format!(".mdpeek-{}.tmp", std::process::id()));
-    let result = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
-}
-
-/// WebView2 默认把用户数据放在 exe 旁边（`mdpeek.exe.WebView2\`），
-/// 装进 Program Files 这类只读目录就直接起不来，所以挪到 %LOCALAPPDATA%\mdpeek。
-fn webview_data_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let dir = base.join("mdpeek");
-    let _ = fs::create_dir_all(&dir);
-    dir
-}
-
-fn reg(args: &[&str]) -> Result<(), String> {
-    let out = std::process::Command::new("reg.exe")
-        .args(args)
-        .output()
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).to_string())
-    }
-}
-
-fn register_app() {
-    let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
-    let icon = format!("\"{}\",0", exe);
-    let open = format!("\"{}\" \"%1\"", exe);
-    let cmds: Vec<Vec<String>> = vec![
-        vec!["add", r"HKCU\Software\Classes\mdpeek.md", "/ve", "/d", "Markdown Document", "/f"],
-        vec!["add", r"HKCU\Software\Classes\mdpeek.md\DefaultIcon", "/ve", "/d", &icon, "/f"],
-        vec!["add", r"HKCU\Software\Classes\mdpeek.md\shell\open\command", "/ve", "/d", &open, "/f"],
-        vec!["add", r"HKCU\Software\Classes\.md\OpenWithProgids", "/v", "mdpeek.md", "/f"],
-        vec!["add", r"HKCU\Software\Classes\.markdown\OpenWithProgids", "/v", "mdpeek.md", "/f"],
-        vec!["add", r"HKCU\Software\Classes\Applications\mdpeek.exe\shell\open\command", "/ve", "/d", &open, "/f"],
-        vec!["add", r"HKCU\Software\Classes\Applications\mdpeek.exe\SupportedTypes", "/v", ".md", "/f"],
-        vec!["add", r"HKCU\Software\Classes\Applications\mdpeek.exe\SupportedTypes", "/v", ".markdown", "/f"],
-        vec!["add", r"HKCU\Software\mdpeek\Capabilities", "/v", "ApplicationName", "/d", "mdpeek", "/f"],
-        vec!["add", r"HKCU\Software\mdpeek\Capabilities", "/v", "ApplicationDescription", "/d", "Tiny Markdown viewer", "/f"],
-        vec!["add", r"HKCU\Software\mdpeek\Capabilities\FileAssociations", "/v", ".md", "/d", "mdpeek.md", "/f"],
-        vec!["add", r"HKCU\Software\mdpeek\Capabilities\FileAssociations", "/v", ".markdown", "/d", "mdpeek.md", "/f"],
-        vec!["add", r"HKCU\Software\RegisteredApplications", "/v", "mdpeek", "/d", r"SOFTWARE\mdpeek\Capabilities", "/f"],
-    ]
-    .into_iter()
-    .map(|v| v.into_iter().map(String::from).collect())
-    .collect();
-    for c in &cmds {
-        let refs: Vec<&str> = c.iter().map(String::as_str).collect();
-        if let Err(e) = reg(&refs) {
-            eprintln!("reg {} failed: {}", c[1], e);
+    use std::{fs::OpenOptions, io::{ErrorKind, Write}, sync::atomic::{AtomicU64, Ordering}};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    // Editor saves must keep a selected symlink and must never follow someone else's temp file.
+    let target = match path.canonicalize() {
+        Ok(p) => p,
+        Err(e) if e.kind() == ErrorKind::NotFound => path.to_owned(),
+        Err(e) => return Err(e),
+    };
+    let dir = target.parent().unwrap_or(Path::new("."));
+    let (tmp, mut file) = loop {
+        let n = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!(".mdpeek-{}-{n}.tmp", std::process::id()));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)] {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
         }
-    }
-    println!("registered mdpeek for .md/.markdown (HKCU)");
-}
-
-fn unregister_app() {
-    for key in [
-        r"HKCU\Software\Classes\mdpeek.md",
-        r"HKCU\Software\Classes\Applications\mdpeek.exe",
-        r"HKCU\Software\mdpeek",
-    ] {
-        let _ = reg(&["delete", key, "/f"]);
-    }
-    for (key, val) in [
-        (r"HKCU\Software\Classes\.md\OpenWithProgids", "mdpeek.md"),
-        (r"HKCU\Software\Classes\.markdown\OpenWithProgids", "mdpeek.md"),
-        (r"HKCU\Software\RegisteredApplications", "mdpeek"),
-    ] {
-        let _ = reg(&["delete", key, "/v", val, "/f"]);
-    }
-    println!("unregistered mdpeek");
+        match opts.open(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let result = (|| {
+        file.write_all(bytes)?;
+        #[cfg(unix)]
+        if let Ok(meta) = target.metadata() { file.set_permissions(meta.permissions())?; }
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, target)
+    })();
+    if result.is_err() { let _ = fs::remove_file(&tmp); }
+    result
 }
 
 fn load_and_render(webview: &WebView, window: &Window, path: &Path) {
@@ -343,39 +256,27 @@ fn load_and_render(webview: &WebView, window: &Window, path: &Path) {
         Ok(bytes) => {
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             let raw_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let js_name = raw_name.replace('\\', "\\\\").replace('\'', "\\'");
-            // 图片得按文档真实目录解析：页面 origin 是个假的根，浏览器会把 `..` 吃掉，
-            // 也会把 `C:\...` 当成 c: 协议，所以页面拿到目录自己算
-            let js_dir = doc_dir()
-                .map(|p| p.to_string_lossy().replace('\\', "\\\\").replace('\'', "\\'"))
-                .unwrap_or_default();
-            let _ = webview.evaluate_script(&format!(
-                "render('{}', '{}', '{}')",
-                b64, js_name, js_dir
-            ));
+            let js_name = raw_name.escape_default();
+            let dir = doc_dir().unwrap_or_default();
+            let dir = dir.to_string_lossy();
+            let js_dir = dir.escape_default();
+            let _ = webview.evaluate_script(&format!("render('{b64}', '{js_name}', '{js_dir}')"));
             window.set_title(&format!("mdpeek - {}", raw_name));
         }
         Err(e) => {
             let _ = webview.evaluate_script(&format!(
-                "document.getElementById('content').innerHTML='<pre>{}</pre>'",
-                e.to_string().replace('\'', "\\'")
+                "document.getElementById('content').textContent='{}'",
+                e.to_string().escape_default()
             ));
         }
     }
 }
 
-/// 窗口图标取自 exe 内嵌资源：build.rs 用 winres 把 assets/mdpeek.ico 写成资源 ID 1。
-/// tao 不会自动继承 exe 图标——不显式设置的话，标题栏只能拿到 Windows 通用默认图标。
-fn window_icon() -> Option<Icon> {
-    use tao::platform::windows::IconExtWindows;
-    Icon::from_resource(1, None).ok()
-}
-
 fn main() {
-    let arg1 = std::env::args().nth(1);
-    match arg1.as_deref() {
-        Some("--register") => return register_app(),
-        Some("--unregister") => return unregister_app(),
+    let arg1 = std::env::args_os().nth(1);
+    match arg1.as_deref().and_then(|a| a.to_str()) {
+        Some("--register") => return platform::register_app(),
+        Some("--unregister") => return platform::unregister_app(),
         _ => {}
     }
     let mut current_file = arg1.map(PathBuf::from);
@@ -387,20 +288,24 @@ fn main() {
     let window = WindowBuilder::new()
         .with_title("mdpeek")
         .with_inner_size(tao::dpi::LogicalSize::new(1000.0, 800.0))
-        .with_window_icon(window_icon())
+        .with_window_icon(platform::window_icon())
         .build(&event_loop)
         .expect("create window");
 
     let ipc_proxy = proxy.clone();
     let nav_proxy = proxy.clone();
     let new_window_proxy = proxy.clone();
-    let mut web_context = WebContext::new(Some(webview_data_dir()));
-    let webview = WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_url("http://mdpeek.localhost/")
-        .with_default_context_menus(false)
+    let mut web_context = WebContext::new(platform::data_dir());
+    let drop_proxy = proxy.clone();
+    let url = format!("{APP_ORIGIN}/");
+    let builder = WebViewBuilder::new_with_web_context(&mut web_context)
+        .with_url(&url)
         // WebView2 默认自己吃掉 Ctrl+O/T/R/P 等浏览器加速键，快捷键永远到不了页面。
         // 关掉之后 Ctrl+ 组合键才归我们处理（Ctrl+C/V/X/A 属于编辑操作，不受影响）。
-        .with_browser_accelerator_keys(false)
+        ;
+    #[cfg(windows)]
+    let builder = builder.with_default_context_menus(false).with_browser_accelerator_keys(false);
+    let builder = builder
         // 普通单击（以及页内跳转的链接）都走这里：只有指向页面自身的导航放行，
         // 其余取消掉并外抛给系统，预览器自己绝不跳去别处。
         .with_navigation_handler(move |url| {
@@ -415,7 +320,18 @@ fn main() {
             let _ = new_window_proxy.send_event(UserEvent::OpenUrl(url));
             NewWindowResponse::Deny
         })
+        .with_drag_drop_handler(move |ev| {
+            if let wry::DragDropEvent::Drop { paths, .. } = ev {
+                if let Some(path) = paths.into_iter().find(|p| p.is_file() && is_document(p)) {
+                    let _ = drop_proxy.send_event(UserEvent::OpenPath(path));
+                }
+            }
+            true
+        })
         .with_custom_protocol("mdpeek".into(), move |_id, req: Request<Vec<u8>>| {
+            if !valid_asset_request(req.uri()) {
+                return Response::builder().status(403).body(Cow::Borrowed(&b""[..])).unwrap();
+            }
             let path = req.uri().path();
             // 先查内嵌资源，其余当文档目录下的相对路径读盘（图片）
             let (body, mime): (Cow<'static, [u8]>, &'static str) = match asset(path) {
@@ -433,10 +349,13 @@ fn main() {
             Response::builder()
                 .header("content-type", mime)
                 .header("cache-control", "no-store")
+                .header("x-content-type-options", "nosniff")
+                .header("content-security-policy", "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
                 .body(body)
                 .unwrap()
         })
         .with_ipc_handler(move |req| {
+            if !is_self_navigation(&req.uri().to_string()) { return; }
             let body = req.body();
             // 编辑器保存：正文以 "save:" 前缀整体带过来，不走命令名查表
             if let Some(text) = body.strip_prefix("save:") {
@@ -449,6 +368,7 @@ fn main() {
                 return;
             }
             let ev = match body.as_str() {
+                "open-file" => Some(UserEvent::OpenDialog),
                 "ready" => Some(UserEvent::PageReady),
                 "reload" => Some(UserEvent::Reload),
                 "open-explorer" => Some(UserEvent::OpenExplorer),
@@ -463,9 +383,12 @@ fn main() {
             if let Some(ev) = ev {
                 let _ = ipc_proxy.send_event(ev);
             }
-        })
-        .build(&window)
-        .expect("create webview");
+        });
+    #[cfg(windows)]
+    let webview = builder.build(&window);
+    #[cfg(target_os = "linux")]
+    let webview = builder.build_gtk(window.default_vbox().expect("GTK content box"));
+    let webview = webview.expect("create webview");
 
     // watch the file's parent dir so editor atomic-saves (replace) are seen;
     // rebuilt whenever the current file changes (e.g. after drag & drop)
@@ -481,21 +404,32 @@ fn main() {
     // 接着按 Ctrl+S 就会把旧正文写进新文件。
     let mut editor_dirty = false;
     let mut pending_drop: Option<PathBuf> = None;
+    let open_proxy = proxy.clone();
     let setup_watch = move |path: &Path, watcher: &mut Option<notify::RecommendedWatcher>| {
         *watcher = None;
         let Ok(f) = path.canonicalize() else { return };
         let Some(parent) = f.parent().map(|p| p.to_path_buf()) else { return };
         let watch_proxy = proxy.clone();
+        let queued = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let fname = f.file_name().map(|n| n.to_os_string());
         if let Ok(mut w) = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if let Ok(ev) = res {
+                // Linux inotify also reports the reads performed by our own renderer.
+                if !matches!(ev.kind, notify::EventKind::Create(_) | notify::EventKind::Modify(_) |
+                    notify::EventKind::Remove(_) | notify::EventKind::Any) { return; }
                 let hit = ev.paths.iter().any(|p| {
                     p.file_name()
                         .map(|n| Some(n.to_os_string()) == fname.clone())
                         .unwrap_or(false)
                 });
-                if hit {
-                    let _ = watch_proxy.send_event(UserEvent::Reload);
+                if hit && !queued.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                    // One read/render for an editor's write + rename + chmod burst.
+                    let (signal, queued) = (watch_proxy.clone(), queued.clone());
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(70));
+                        queued.store(false, std::sync::atomic::Ordering::Release);
+                        let _ = signal.send_event(UserEvent::Reload);
+                    });
                 }
             }
         }) {
@@ -517,21 +451,23 @@ fn main() {
                     ever_focused = true;
                     let _ = webview.focus();
                 }
-                WindowEvent::DroppedFile(path) => {
-                    if editor_dirty {
-                        // 缓冲区还没保存：先问一句。决不能让 Rust 这边先把
-                        // current_file 换掉，否则 Ctrl+S 会写错文件。
-                        pending_drop = Some(path);
-                        let _ = webview.evaluate_script("mdpeekConfirmDrop()");
-                    } else {
-                        current_file = Some(path.clone());
-                        setup_watch(&path, &mut _watcher);
-                        load_and_render(&webview, &window, &path);
-                    }
-                }
                 _ => {}
             },
             Event::UserEvent(ev) => match ev {
+                UserEvent::OpenDialog => {
+                    if let Some(path) = choose_file(&window) { let _ = open_proxy.send_event(UserEvent::OpenPath(path)); }
+                }
+                UserEvent::OpenPath(path) => {
+                    if !path.is_file() { return; }
+                    if editor_dirty {
+                        pending_drop = Some(path);
+                        let _ = webview.evaluate_script("mdpeekConfirmDrop()");
+                    } else {
+                        setup_watch(&path, &mut _watcher);
+                        load_and_render(&webview, &window, &path);
+                        current_file = Some(path);
+                    }
+                }
                 UserEvent::PageReady => {
                     window.set_focus();
                     let _ = webview.focus();
@@ -577,7 +513,8 @@ fn main() {
                                 let _ = webview.evaluate_script("mdpeekSaved(true, '')");
                             }
                             Err(e) => {
-                                let msg = e.to_string().replace('\\', "\\\\").replace('\'', "\\'");
+                                let msg = e.to_string();
+                                let msg = msg.escape_default();
                                 let _ = webview
                                     .evaluate_script(&format!("mdpeekSaved(false, '{}')", msg));
                             }
@@ -585,11 +522,11 @@ fn main() {
                     }
                 }
                 UserEvent::OpenUrl(url) => {
-                    // 相对链接还原成磁盘路径再交给系统；http(s) 等原样外抛
-                    let target = resolve_local(&url, doc_dir().as_deref())
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or(url);
-                    shell_open(&target);
+                    if let Some(path) = resolve_local(&url, doc_dir().as_deref()) {
+                        if is_document(&path) { let _ = open_proxy.send_event(UserEvent::OpenPath(path)); }
+                    } else if external_web(&url) {
+                        shell_open(&url);
+                    }
                 }
                 _ => {
                     if let Some(f) = current_file.clone() {
@@ -617,36 +554,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn self_navigation_keeps_page_and_anchors_inside() {
-        assert!(is_self_navigation("http://mdpeek.localhost/"));
-        assert!(is_self_navigation("http://mdpeek.localhost"));
-        assert!(is_self_navigation("http://mdpeek.localhost/index.html"));
-        assert!(is_self_navigation("http://mdpeek.localhost/#h-3"));
-        assert!(is_self_navigation("http://mdpeek.localhost/?a=1"));
+    fn only_the_app_document_can_navigate_inside() {
+        for path in ["/", "/index.html", "/#heading", "/index.html?q=1"] {
+            assert!(is_self_navigation(&format!("{APP_ORIGIN}{path}")));
+        }
+        for raw in [format!("{APP_ORIGIN}.other/"), format!("{APP_ORIGIN}/pic.png"),
+                    format!("{APP_ORIGIN}@attacker.invalid/"), "https://outside.invalid/".into()] {
+            assert!(!is_self_navigation(&raw));
+        }
+        assert!(external_web("https://example.org"));
+        for url in ["javascript:bad", "file:///tmp/example", "data:text/html,example", "shell:probe"] {
+            assert!(!external_web(url));
+        }
     }
 
     #[test]
-    fn external_links_are_handed_off() {
-        assert!(!is_self_navigation("https://example.com/a#b"));
-        assert!(!is_self_navigation("mailto:someone@example.com"));
-        assert!(!is_self_navigation("http://mdpeek.localhost/other.md"));
-        assert!(!is_self_navigation("http://evil.localhost/"));
+    fn only_real_application_origins_can_fetch_embedded_content() {
+        assert!(valid_asset_request(&format!("{APP_ORIGIN}/assets/marked.min.js").parse().unwrap()));
+        assert!(!valid_asset_request(&"mdpeek://other/inner.png".parse().unwrap()));
     }
 
+    #[cfg(unix)]
     #[test]
-    fn relative_links_map_back_to_disk() {
-        // 传进来的是文档所在目录
-        let dir = Path::new(r"C:\docs");
-        assert_eq!(
-            resolve_local("http://mdpeek.localhost/other.md", Some(dir)),
-            Some(PathBuf::from(r"C:\docs\other.md"))
-        );
-        assert_eq!(
-            resolve_local("http://mdpeek.localhost/sub/a.md#x", Some(dir)),
-            Some(PathBuf::from(r"C:\docs\sub\a.md"))
-        );
-        assert_eq!(resolve_local("https://example.com", Some(dir)), None);
-        assert_eq!(resolve_local("http://mdpeek.localhost/a.md", None), None);
+    fn atomic_editor_save_preserves_symlink_and_private_mode() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("mdpeek-save-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("private.md");
+        fs::write(&target, b"old").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.join("alias.md");
+        symlink(&target, &link).unwrap();
+        write_atomic(&link, b"new").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(target.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -704,20 +647,18 @@ mod tests {
         fs::write(tmp.join("pic.png"), png).unwrap();
         fs::write(sub.join("inner.png"), png).unwrap();
 
-        // 文档在 sub/ 下：同目录、以及 `../` 往上一级都要能读到
+        // Only the document tree is readable; unrelated parents are not.
         set_doc_dir(&sub.join("doc.md"));
         assert_eq!(
             doc_asset("/inner.png", None),
             Some((png.to_vec(), "image/png"))
         );
-        assert_eq!(
-            doc_asset("/../pic.png", None).map(|(_, m)| m),
-            Some("image/png")
-        );
+        assert!(doc_asset("/../pic.png", None).is_none());
+        assert!(resolve_local(&format!("{APP_ORIGIN}/inner.png"), Some(&sub)).is_some());
         assert!(doc_asset("/missing.png", None).is_none());
 
         // 页面重写后的绝对路径（`../`、`C:\`、`file:///` 最终都走这条）
-        let abs = tmp.join("pic.png").to_string_lossy().into_owned();
+        let abs = sub.join("inner.png").to_string_lossy().into_owned();
         assert_eq!(
             doc_asset("/__file", Some(format!("p={}", abs).as_str())).map(|(_, m)| m),
             Some("image/png")
