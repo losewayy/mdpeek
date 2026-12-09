@@ -33,9 +33,13 @@ async function correctness(browser) {
   const {context, page, requested} = await open(browser, current);
   await doc(page, '# Plain\n\nNo expensive features.');
   assert.deepEqual(requested.filter(x=>x.endsWith('.js')), ['marked.min.js']);
-  for (const [dir, expected] of [['/home/read #/docs', '/home/read #/pic %.png'],
-                                  ['C:\\read #\\docs', 'C:/read #/pic %.png']]) {
-    await doc(page,'![a](../pic%20%25.png)', dir);
+  for (const [dir, image, expected] of [
+    ['/home/read #/docs', '../pic%20%25.png', '/home/read #/pic %.png'],
+    ['C:\\read #\\docs', '../pic%20%25.png', 'C:/read #/pic %.png'],
+    ['\\\\server\\share\\read #\\docs', 'pic%20%25.png', '\\\\server\\share\\read #\\docs\\pic %.png'],
+    ['\\\\localhost\\share\\笔记', '图片.png', '\\\\localhost\\share\\笔记\\图片.png'],
+  ]) {
+    await doc(page, '![a](' + image + ')', dir);
     const url = new URL(await page.locator('article img').getAttribute('src'), origin);
     assert.equal(url.pathname,'/__file');
     assert.equal(url.searchParams.get('p'),expected);

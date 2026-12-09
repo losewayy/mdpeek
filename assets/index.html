@@ -482,14 +482,15 @@ function render(b64, name, dir) {
 function fixImages(root) {
   if (!docDir) return;
   const windows = /^[a-zA-Z]:[\\/]/.test(docDir);
-  const path = windows ? docDir.replace(/\\/g, '/') : docDir;
+  const unc = /^\\\\([^\\/]+)([\\/][^\\/]+.*)$/.exec(docDir);
+  const path = unc ? unc[2].replace(/\\/g, '/') : windows ? docDir.replace(/\\/g, '/') : docDir;
   const base = new URL('file:///');
   const directory = path.replace(/\/?$/, '/');
   base.pathname = (windows ? '/' + directory.slice(0, 2) : '') +
     (windows ? directory.slice(2) : directory).split('/').map(encodeURIComponent).join('/');
   root.querySelectorAll('img[src]').forEach(img => {
     const src = img.getAttribute('src');
-    if (!src || src.startsWith('//')) return;
+    if (!src || src.startsWith('//') || (unc && /^[\\/]{2}/.test(src))) return;
     let abs;
     if (windows && /^[a-zA-Z]:[\\/]/.test(src)) {
       abs = src;
@@ -497,8 +498,14 @@ function fixImages(root) {
       return;
     } else {
       try {
-        abs = decodeURIComponent(new URL(src, base).pathname);
-        if (windows) abs = abs.replace(/^\/([a-zA-Z]:\/)/, '$1');
+        const resolved = new URL(src, base);
+        if (unc && resolved.host !== base.host) return;
+        abs = decodeURIComponent(resolved.pathname);
+        if (unc) {
+          // Resolve only the share-relative pathname, then restore the exact server
+          // name (file: URLs would otherwise strip a host named "localhost").
+          abs = '\\\\' + unc[1] + abs.replace(/\//g, '\\');
+        } else if (windows) abs = abs.replace(/^\/([a-zA-Z]:\/)/, '$1');
       } catch (_) { return; }
     }
     img.src = '/__file?p=' + encodeURIComponent(abs);
