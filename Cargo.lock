@@ -1143,8 +1143,11 @@ name = "mdpeek"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "gtk",
  "notify",
  "tao",
+ "url",
+ "windows-sys 0.61.2",
  "winres",
  "wry",
 ]
